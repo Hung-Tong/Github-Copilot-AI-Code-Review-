@@ -6,14 +6,15 @@ A Jenkins shared library that reviews GitLab merge requests with the GitHub Copi
 
 ```mermaid
 flowchart TD
-    A[GitLab MR webhook<br/>or manual MR_IID] --> B[Resolve MR IID]
+    A[MR opened, /ai-code-review comment<br/>or manual MR_IID] --> B[Resolve MR IID]
     B --> C[Fetch MR metadata + diff<br/>glab mr view / diff]
-    C --> D[Build prompt<br/>ponytail-review.md + metadata + diff]
+    C --> P[Fetch previous review<br/>summary note + posted findings]
+    P --> D[Build prompt<br/>ponytail-review.md + metadata<br/>+ posted findings + diff]
     D --> E[Copilot CLI<br/>copilot --model fusion]
     E --> F{Split output on<br/>---INLINE_JSON---}
-    F -->|summary| G[Post summary note on MR]
+    F -->|summary| G[Create summary note,<br/>or replace the previous one]
     F -->|JSON findings| H[Fetch diff refs<br/>base / start / head SHA]
-    H --> I[Post each finding as an<br/>inline or file-level thread]
+    H --> I[Post each new finding as an<br/>inline or file-level thread]
     E -. any stage fails .-> X[Post failure note<br/>with Jenkins build link]
 ```
 
@@ -32,6 +33,12 @@ aiCodeReview(
 ```
 
 The job runs on agents labelled `AICodeReview`, which need `copilot`, `glab`, `gh` and `jq` installed. It uses the Jenkins credentials `gitlab-token` and `github-copilot-token` (or the override).
+
+## Review again with a comment
+
+Comment `/ai-code-review` on the merge request. The run replaces the summary note with the new result, keeps every existing thread and its replies, and adds threads only for new findings. New pushes do not start a review.
+
+Anyone who can comment on the merge request can start a review.
 
 ## Files
 
