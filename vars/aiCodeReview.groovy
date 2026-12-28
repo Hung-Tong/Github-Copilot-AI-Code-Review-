@@ -19,6 +19,11 @@ def call(Map config = [:]) {
             GITLAB_PROJECT_ID    = "${projectId}"
         }
 
+        options {
+            // Two runs on one MR would both post the same findings.
+            disableConcurrentBuilds()
+        }
+
         parameters {
             string(name: 'MR_IID', defaultValue: '', description: 'MR IID to review')
         }
@@ -66,6 +71,35 @@ def call(Map config = [:]) {
                 }
             }
 
+            // On a re-review, finds the summary to replace and the findings that must not be posted twice.
+            stage('Fetch Previous Review') {
+                steps {
+                    sh '''
+                        API="${GITLAB_HOST}/api/v4"
+                        curl --silent --show-error --fail --header "PRIVATE-TOKEN: ${GLAB_TOKEN}" "${API}/user" > bot_user.json
+
+                        : > mr_notes.txt
+                        PAGE=1
+                        while [ -n "$PAGE" ]; do
+                            curl --silent --show-error --fail --dump-header notes_headers.txt \
+                                --header "PRIVATE-TOKEN: ${GLAB_TOKEN}" \
+                                "${API}/projects/${GITLAB_PROJECT_ID}/merge_requests/${MR_IID}/notes?per_page=100&page=${PAGE}" > notes_page.json
+                            cat notes_page.json >> mr_notes.txt
+                            PAGE=$(tr -d '\\r' < notes_headers.txt | awk 'tolower($1) == "x-next-page:" {print $2}')
+                        done
+
+                        # Only this pipeline's own comments: written by the token's user and in its format.
+                        jq -s --slurpfile me bot_user.json 'add // [] | map(select(.author.id == $me[0].id))' mr_notes.txt > bot_notes.json
+                        jq -r 'map(select(.body | startswith("## 🤖 Copilot AI Code Review"))) | max_by(.id) | .id // empty' bot_notes.json > summary_note_id.txt
+                        jq 'map(select(.type == "DiffNote" and (.body | startswith("[must-fix]") or startswith("[should-fix]") or startswith("[nice-to-have]")))
+                                | {path: .position.new_path, line: .position.new_line, resolved, body})' bot_notes.json > previous_findings.json
+
+                        echo "Previous summary note: $(cat summary_note_id.txt)"
+                        echo "Previous findings: $(jq length previous_findings.json)"
+                    '''
+                }
+            }
+
             stage('AI Code Review') {
                 steps {
                     writeFile file: 'ponytail-skill.md', text: libraryResource('prompts/ponytail-review.md')
@@ -73,11 +107,15 @@ def call(Map config = [:]) {
                         PONYTAIL_SKILL=$(cat ponytail-skill.md)
                         MR_META=$(cat mr_meta.txt)
                         MR_DIFF=$(cat mr_diff.txt)
+                        PREVIOUS_FINDINGS=$(cat previous_findings.json)
 
                         PROMPT="${PONYTAIL_SKILL}
 
 Here is the merge request metadata:
 ${MR_META}
+
+Here are the findings already posted on this merge request:
+${PREVIOUS_FINDINGS}
 
 Here is the diff:
 ${MR_DIFF}"
@@ -87,6 +125,9 @@ ${MR_DIFF}"
                         # Split on ---INLINE_JSON--- delimiter
                         awk '/^---INLINE_JSON---$/{found=1; next} !found{print}' review_raw.txt > review.txt
                         awk '/^---INLINE_JSON---$/{found=1; next} found{print}' review_raw.txt > review_inline.json
+
+                        # An empty answer must not replace the previous summary.
+                        grep -q '[^[:space:]]' review.txt || { echo "ERROR: Copilot returned no review"; exit 1; }
 
                         echo "=== Summary Review ==="
                         cat review.txt
@@ -105,12 +146,24 @@ ${MR_DIFF}"
                           printf \'## 🤖 Copilot AI Code Review\n\n\'
                           printf \'_Automated review by GitHub Copilot via Jenkins._\n\n---\n\'
                           cat review.txt
-                          printf "\n\n---\n_Review threads requested: ${INLINE_COUNT}_ | _Re-run: trigger the **mr-ai-review** job._\n"
+                          printf "\n\n---\n_New review threads: ${INLINE_COUNT}_ | _Last review: $(date -u '+%Y-%m-%d %H:%M UTC')_ | _Re-run: comment \\`/ai-code-review\\` on this merge request._\n"
                         } > comment.txt
 
-                        glab mr note "${MR_IID}" \
-                            --repo    "${GITLAB_PROJECT_PATH}" \
-                            --message "$(cat comment.txt)"
+                        # Replace the summary of the previous review; the first review creates it.
+                        NOTES_URL="${GITLAB_HOST}/api/v4/projects/${GITLAB_PROJECT_ID}/merge_requests/${MR_IID}/notes"
+                        NOTE_ID=$(cat summary_note_id.txt)
+                        METHOD=POST
+                        if [ -n "$NOTE_ID" ]; then
+                            METHOD=PUT
+                            NOTES_URL="${NOTES_URL}/${NOTE_ID}"
+                        fi
+                        jq -n --rawfile body comment.txt '{body: $body}' > comment.json
+                        curl --silent --show-error --fail --output /dev/null --request "$METHOD" \
+                            --header "PRIVATE-TOKEN: ${GLAB_TOKEN}" \
+                            --header "Content-Type: application/json" \
+                            --data @comment.json \
+                            "$NOTES_URL"
+                        echo "Summary posted ($METHOD)"
                     '''
                 }
             }
@@ -206,7 +259,7 @@ ${MR_DIFF}"
                 """
             }
             always {
-                sh 'rm -f ponytail-skill.md mr_meta.txt mr_diff.txt review_raw.txt review.txt review_inline.json base_sha.txt start_sha.txt head_sha.txt comment.txt fail_comment.txt || true'
+                sh 'rm -f ponytail-skill.md mr_meta.txt mr_diff.txt review_raw.txt review.txt review_inline.json base_sha.txt start_sha.txt head_sha.txt comment.txt fail_comment.txt comment.json bot_user.json mr_notes.txt notes_headers.txt notes_page.json bot_notes.json summary_note_id.txt previous_findings.json || true'
                 cleanWs()
             }
         }
