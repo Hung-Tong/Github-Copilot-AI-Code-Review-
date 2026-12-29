@@ -104,23 +104,18 @@ def call(Map config = [:]) {
                 steps {
                     writeFile file: 'ponytail-skill.md', text: libraryResource('prompts/ponytail-review.md')
                     sh '''
-                        PONYTAIL_SKILL=$(cat ponytail-skill.md)
-                        MR_META=$(cat mr_meta.txt)
-                        MR_DIFF=$(cat mr_diff.txt)
-                        PREVIOUS_FINDINGS=$(cat previous_findings.json)
+                        {
+                            cat ponytail-skill.md
+                            printf '\\nHere is the merge request metadata:\\n'
+                            cat mr_meta.txt
+                            printf '\\nHere are the findings already posted on this merge request:\\n'
+                            cat previous_findings.json
+                            printf '\\nHere is the diff:\\n'
+                            cat mr_diff.txt
+                        } > prompt.txt
 
-                        PROMPT="${PONYTAIL_SKILL}
-
-Here is the merge request metadata:
-${MR_META}
-
-Here are the findings already posted on this merge request:
-${PREVIOUS_FINDINGS}
-
-Here is the diff:
-${MR_DIFF}"
-
-                        copilot --model fusion --prompt "$PROMPT" --silent > review_raw.txt
+                        # Through stdin: as an argument, a large diff fails with "Argument list too long".
+                        copilot --model fusion --silent < prompt.txt > review_raw.txt
 
                         # Split on ---INLINE_JSON--- delimiter
                         awk '/^---INLINE_JSON---$/{found=1; next} !found{print}' review_raw.txt > review.txt
@@ -259,7 +254,7 @@ ${MR_DIFF}"
                 """
             }
             always {
-                sh 'rm -f ponytail-skill.md mr_meta.txt mr_diff.txt review_raw.txt review.txt review_inline.json base_sha.txt start_sha.txt head_sha.txt comment.txt fail_comment.txt comment.json bot_user.json mr_notes.txt notes_headers.txt notes_page.json bot_notes.json summary_note_id.txt previous_findings.json || true'
+                sh 'rm -f ponytail-skill.md mr_meta.txt mr_diff.txt prompt.txt review_raw.txt review.txt review_inline.json base_sha.txt start_sha.txt head_sha.txt comment.txt fail_comment.txt comment.json bot_user.json mr_notes.txt notes_headers.txt notes_page.json bot_notes.json summary_note_id.txt previous_findings.json || true'
                 cleanWs()
             }
         }

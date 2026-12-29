@@ -10,7 +10,7 @@ flowchart TD
     B --> C[Fetch MR metadata + diff<br/>glab mr view / diff]
     C --> P[Fetch previous review<br/>summary note + posted findings]
     P --> D[Build prompt<br/>ponytail-review.md + metadata<br/>+ posted findings + diff]
-    D --> E[Copilot CLI<br/>copilot --model fusion]
+    D --> E[Copilot CLI, prompt via stdin<br/>copilot --model fusion]
     E --> F{Split output on<br/>---INLINE_JSON---}
     F -->|summary| G[Create summary note,<br/>or replace the previous one]
     F -->|JSON findings| H[Fetch diff refs<br/>base / start / head SHA]
