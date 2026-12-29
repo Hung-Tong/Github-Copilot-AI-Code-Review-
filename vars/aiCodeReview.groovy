@@ -8,6 +8,9 @@ def call(Map config = [:]) {
     // Credential ID for Copilot token — default to org-wide, override per project
     def copilotCredentialId = config.copilotCredentialId ?: 'github-copilot-token'
 
+    // Files and folders to leave out of the review, as .gitignore patterns
+    def ignorePaths = config.ignorePaths ?: []
+
     pipeline {
         agent { label 'AICodeReview' }
 
@@ -71,6 +74,33 @@ def call(Map config = [:]) {
                 }
             }
 
+            stage('Ignore Paths') {
+                when { expression { ignorePaths.size() > 0 } }
+                steps {
+                    writeFile file: 'ignore_patterns.txt', text: ignorePaths.join('\n') + '\n'
+                    writeFile file: 'filter-diff.awk', text: libraryResource('scripts/filter-diff.awk')
+                    sh '''
+                        awk -f filter-diff.awk mr_diff.txt > changed_files.txt
+
+                        # Git does the matching, in an empty repository so that only our patterns apply.
+                        git init --quiet ignore_repo
+                        STATUS=0
+                        git -C ignore_repo -c core.quotePath=false -c core.excludesFile="${PWD}/ignore_patterns.txt" \
+                            check-ignore --no-index --stdin < changed_files.txt > ignored_files.txt || STATUS=$?
+                        rm -rf ignore_repo
+                        # 1 means that nothing matched.
+                        [ "$STATUS" -le 1 ] || exit "$STATUS"
+
+                        if [ -s ignored_files.txt ]; then
+                            awk -v ignored=ignored_files.txt -f filter-diff.awk mr_diff.txt > filtered_diff.txt
+                            mv filtered_diff.txt mr_diff.txt
+                        fi
+                        echo "Ignored $(wc -l < ignored_files.txt) of $(wc -l < changed_files.txt) changed files:"
+                        cat ignored_files.txt
+                    '''
+                }
+            }
+
             // On a re-review, finds the summary to replace and the findings that must not be posted twice.
             stage('Fetch Previous Review') {
                 steps {
@@ -120,7 +150,11 @@ ${PREVIOUS_FINDINGS}
 Here is the diff:
 ${MR_DIFF}"
 
-                        copilot --model fusion --prompt "$PROMPT" --silent > review_raw.txt
+                        if [ -s ignored_files.txt ] && [ ! -s mr_diff.txt ]; then
+                            printf '**Verdict:** No files to review. All changed files are in `ignorePaths`.\\n---INLINE_JSON---\\n[]\\n' > review_raw.txt
+                        else
+                            copilot --model fusion --prompt "$PROMPT" --silent > review_raw.txt
+                        fi
 
                         # Split on ---INLINE_JSON--- delimiter
                         awk '/^---INLINE_JSON---$/{found=1; next} !found{print}' review_raw.txt > review.txt
@@ -259,7 +293,7 @@ ${MR_DIFF}"
                 """
             }
             always {
-                sh 'rm -f ponytail-skill.md mr_meta.txt mr_diff.txt review_raw.txt review.txt review_inline.json base_sha.txt start_sha.txt head_sha.txt comment.txt fail_comment.txt comment.json bot_user.json mr_notes.txt notes_headers.txt notes_page.json bot_notes.json summary_note_id.txt previous_findings.json || true'
+                sh 'rm -f ponytail-skill.md mr_meta.txt mr_diff.txt ignore_patterns.txt filter-diff.awk changed_files.txt ignored_files.txt review_raw.txt review.txt review_inline.json base_sha.txt start_sha.txt head_sha.txt comment.txt fail_comment.txt comment.json bot_user.json mr_notes.txt notes_headers.txt notes_page.json bot_notes.json summary_note_id.txt previous_findings.json || true'
                 cleanWs()
             }
         }
